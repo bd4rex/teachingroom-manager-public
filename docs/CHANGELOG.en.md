@@ -2,6 +2,29 @@
 
 [中文](./CHANGELOG.md)
 
+## 2026-07-27
+
+### History Action Display Fix
+
+- Expanded the desktop action column and changed `History` plus `Edit` into a stable two-column action layout so neither button extends beyond the table.
+- Standardized desktop-row and mobile-card actions so `Edit` appears before `History`.
+- Rebalanced the Class/Use, Department, and Existing Screen columns so five-character department badges do not overlap screen content and the Writing Board column starts slightly earlier.
+- Standardized Teacher Audio, Recording, and Monitoring as equal-width centered columns so all Yes/No badges share the same spacing and center line.
+- Hardened long-text wrapping for the history dialog title, source badge, and old/new field values so real data cannot crowd the close button or overflow the content area.
+- Rechecked 1280px desktop and 390px mobile viewports with zero horizontal page overflow.
+
+### Classroom Configuration History And Full Review
+
+- Added an immutable classroom-scoped history with effective timestamp, field old/new values, submitter, reviewer, source, reason, and review note.
+- Classroom creation, web or Excel approvals, photo upload/deletion, single undo, and point-in-time restore now all enter classroom history.
+- Upgrades backfill approved change and photo records and create one "Classroom Configuration When History Tracking Was Enabled" entry per existing classroom; unique keys make the migration restart-safe and duplicate-free.
+- Added `History` actions to desktop rows and mobile cards, with a paginated timeline rendered in Beijing time.
+- Successful login now rotates the session ID; fresh deployments retain configured or protected randomly generated administrator credentials and do not introduce fixed default passwords.
+- Direct photo persistence, audit, and classroom history now share one SQLite transaction; global audit logs also resolve directly targeted classrooms.
+- Invalid `AUTO_BACKUP_KEEP` values now safely fall back to 200 so automatic backups are not mistakenly pruned; field normalization consistently trims surrounding whitespace.
+- Updated affected transitive dependencies, returning the production dependency audit to zero known vulnerabilities.
+- Added regression coverage for history, migration backfill, secure bootstrap, and rollback, plus desktop and 390px mobile browser acceptance.
+
 ## 2026-07-18
 
 ### Sanitized Public Edition

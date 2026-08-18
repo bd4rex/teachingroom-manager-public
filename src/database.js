@@ -31,6 +31,7 @@ export async function initDb() {
   await seedFields();
   await seedUsers();
   await migrateDoorFields();
+  await backfillClassroomHistory();
   return adapter;
 }
 
@@ -162,6 +163,24 @@ async function initSqlite() {
       target_id INTEGER,
       detail_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL DEFAULT (${adapter.nowSql})
+    );
+
+    CREATE TABLE IF NOT EXISTS classroom_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      classroom_id INTEGER NOT NULL,
+      building TEXT NOT NULL DEFAULT '',
+      room TEXT NOT NULL DEFAULT '',
+      event_type TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'web',
+      source_id INTEGER,
+      actor_id INTEGER REFERENCES users(id),
+      reviewer_id INTEGER REFERENCES users(id),
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      reason TEXT NOT NULL DEFAULT '',
+      review_note TEXT NOT NULL DEFAULT '',
+      detail_json TEXT NOT NULL DEFAULT '{}',
+      dedupe_key TEXT UNIQUE,
+      occurred_at TEXT NOT NULL DEFAULT (${adapter.nowSql})
     );
 
     CREATE TABLE IF NOT EXISTS user_sessions (
@@ -300,6 +319,24 @@ async function initMysql() {
       created_at DATETIME NOT NULL DEFAULT ${adapter.nowSql}
     );
 
+    CREATE TABLE IF NOT EXISTS classroom_history (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      classroom_id INT NOT NULL,
+      building VARCHAR(255) NOT NULL DEFAULT '',
+      room VARCHAR(255) NOT NULL DEFAULT '',
+      event_type VARCHAR(255) NOT NULL,
+      source_type VARCHAR(255) NOT NULL DEFAULT 'web',
+      source_id INT NULL,
+      actor_id INT NULL,
+      reviewer_id INT NULL,
+      changes_json TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      review_note TEXT NOT NULL,
+      detail_json TEXT NOT NULL,
+      dedupe_key VARCHAR(255) NULL UNIQUE,
+      occurred_at DATETIME NOT NULL DEFAULT ${adapter.nowSql}
+    );
+
     CREATE TABLE IF NOT EXISTS user_sessions (
       sid VARCHAR(255) PRIMARY KEY,
       data TEXT NOT NULL,
@@ -436,6 +473,24 @@ async function initPostgres() {
       created_at TIMESTAMP NOT NULL DEFAULT ${adapter.nowSql}
     );
 
+    CREATE TABLE IF NOT EXISTS classroom_history (
+      id SERIAL PRIMARY KEY,
+      classroom_id INTEGER NOT NULL,
+      building TEXT NOT NULL DEFAULT '',
+      room TEXT NOT NULL DEFAULT '',
+      event_type TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'web',
+      source_id INTEGER,
+      actor_id INTEGER REFERENCES users(id),
+      reviewer_id INTEGER REFERENCES users(id),
+      changes_json TEXT NOT NULL DEFAULT '[]',
+      reason TEXT NOT NULL DEFAULT '',
+      review_note TEXT NOT NULL DEFAULT '',
+      detail_json TEXT NOT NULL DEFAULT '{}',
+      dedupe_key TEXT UNIQUE,
+      occurred_at TIMESTAMP NOT NULL DEFAULT ${adapter.nowSql}
+    );
+
     CREATE TABLE IF NOT EXISTS user_sessions (
       sid TEXT PRIMARY KEY,
       data TEXT NOT NULL,
@@ -475,6 +530,8 @@ function createIndexesSql() {
       ON classroom_photo_requests(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_photo_requests_client_request_id
       ON classroom_photo_requests(client_request_id);
+    CREATE INDEX IF NOT EXISTS idx_classroom_history_classroom_time
+      ON classroom_history(classroom_id, occurred_at DESC, id DESC);
   `;
 }
 
@@ -625,10 +682,104 @@ export async function setClassroomValue(classroomId, fieldKey, value) {
   );
 }
 
+export async function recordClassroomHistory({
+  classroomId,
+  building = "",
+  room = "",
+  eventType,
+  sourceType = "web",
+  sourceId = null,
+  actorId = null,
+  reviewerId = null,
+  changes = [],
+  reason = "",
+  reviewNote = "",
+  detail = {},
+  dedupeKey = null,
+  occurredAt = null
+}) {
+  const id = Number(classroomId);
+  if (!id || !eventType) return null;
+  const classroom = await adapter.get("SELECT building, room FROM classrooms WHERE id = ?", [id]);
+  const fields = await getFields();
+  const labels = new Map(fields.map((field) => [field.key, field.label]));
+  const normalizedChanges = changes.map((change) => ({
+    fieldKey: String(change.fieldKey || ""),
+    label: String(change.label || labels.get(change.fieldKey) || change.fieldKey || "变更内容"),
+    oldValue: String(change.oldValue ?? ""),
+    newValue: String(change.newValue ?? "")
+  })).filter((change) => change.fieldKey && change.oldValue !== change.newValue);
+
+  if (dedupeKey) {
+    const existing = await adapter.get("SELECT id FROM classroom_history WHERE dedupe_key = ?", [String(dedupeKey)]);
+    if (existing) return null;
+  }
+
+  const result = await adapter.run(`
+    INSERT INTO classroom_history (
+      classroom_id, building, room, event_type, source_type, source_id,
+      actor_id, reviewer_id, changes_json, reason, review_note, detail_json,
+      dedupe_key, occurred_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ${adapter.nowSql}))
+  `, [
+    id,
+    String(building || classroom?.building || ""),
+    String(room || classroom?.room || ""),
+    String(eventType),
+    String(sourceType || "web"),
+    sourceId ? Number(sourceId) : null,
+    actorId ? Number(actorId) : null,
+    reviewerId ? Number(reviewerId) : null,
+    JSON.stringify(normalizedChanges),
+    String(reason || ""),
+    String(reviewNote || ""),
+    JSON.stringify(detail && typeof detail === "object" ? detail : {}),
+    dedupeKey ? String(dedupeKey) : null,
+    occurredAt ? String(occurredAt) : null
+  ]);
+  return result.changes ? Number(result.lastInsertRowid) : null;
+}
+
+export async function getClassroomHistory(classroomId, { page = 1, pageSize = 30 } = {}) {
+  const id = Number(classroomId);
+  const safePage = Math.max(1, Number(page) || 1);
+  const safePageSize = Math.min(100, Math.max(10, Number(pageSize) || 30));
+  const totalRow = await adapter.get("SELECT COUNT(*) AS count FROM classroom_history WHERE classroom_id = ?", [id]);
+  const total = totalRow?.count || 0;
+  const offset = (safePage - 1) * safePageSize;
+  const rows = await adapter.all(`
+    SELECT ch.id, ch.classroom_id AS classroomId, ch.building, ch.room,
+           ch.event_type AS eventType, ch.source_type AS sourceType, ch.source_id AS sourceId,
+           ch.changes_json AS changesJson, ch.reason, ch.review_note AS reviewNote,
+           ch.detail_json AS detailJson, ch.occurred_at AS occurredAt,
+           actor.username AS actorUsername, actor.display_name AS actorName,
+           reviewer.username AS reviewerUsername, reviewer.display_name AS reviewerName
+    FROM classroom_history ch
+    LEFT JOIN users actor ON actor.id = ch.actor_id
+    LEFT JOIN users reviewer ON reviewer.id = ch.reviewer_id
+    WHERE ch.classroom_id = ?
+    ORDER BY ch.occurred_at DESC, ch.id DESC
+    LIMIT ? OFFSET ?
+  `, [id, safePageSize, offset]);
+  const entries = rows.map((entry) => ({
+    ...entry,
+    changes: parseJsonArray(entry.changesJson),
+    detail: parseJsonObject(entry.detailJson)
+  }));
+  return {
+    entries,
+    page: safePage,
+    pageSize: safePageSize,
+    total,
+    hasMore: offset + entries.length < total
+  };
+}
+
 export function normalizeClassroomValue(fieldKey, value) {
   const text = String(value ?? "").trim();
   if (fieldKey === "orientation") return text.replace(/侧$/, "");
-  if (fieldKey !== "current_board") return String(value ?? "");
+  if (fieldKey !== "current_board") return text;
   return {
     "白": "白板",
     "绿": "绿板",
@@ -640,4 +791,202 @@ export function normalizeClassroomValue(fieldKey, value) {
 export async function classroomCount() {
   const row = await adapter.get("SELECT COUNT(*) AS count FROM classrooms");
   return row ? row.count : 0;
+}
+
+export async function backfillClassroomHistory() {
+  const fields = await getFields();
+  const fieldLabels = new Map(fields.map((field) => [field.key, field.label]));
+
+  const approvedChanges = await adapter.all(`
+    SELECT cr.id, cr.classroom_id AS classroomId, cr.submitter_id AS submitterId,
+           cr.reviewer_id AS reviewerId, cr.reason, cr.review_note AS reviewNote,
+           COALESCE(cr.reviewed_at, cr.created_at) AS occurredAt,
+           c.building, c.room
+    FROM change_requests cr
+    JOIN classrooms c ON c.id = cr.classroom_id
+    WHERE cr.status = 'approved'
+    ORDER BY cr.id
+  `);
+  for (const request of approvedChanges) {
+    const items = await adapter.all(
+      "SELECT field_key AS fieldKey, old_value AS oldValue, new_value AS newValue FROM change_request_items WHERE request_id = ?",
+      [request.id]
+    );
+    await recordClassroomHistory({
+      classroomId: request.classroomId,
+      building: request.building,
+      room: request.room,
+      eventType: "fields_changed",
+      sourceType: String(request.reason || "").startsWith("Excel上传：") ? "excel" : "web",
+      sourceId: request.id,
+      actorId: request.submitterId,
+      reviewerId: request.reviewerId,
+      changes: items,
+      reason: request.reason,
+      reviewNote: request.reviewNote,
+      dedupeKey: `change_request:${request.id}`,
+      occurredAt: request.occurredAt
+    });
+  }
+
+  const approvedCreates = await adapter.all(`
+    SELECT id, submitter_id AS submitterId, reviewer_id AS reviewerId, values_json AS valuesJson,
+           reason, review_note AS reviewNote, client_request_id AS clientRequestId,
+           COALESCE(reviewed_at, created_at) AS occurredAt
+    FROM classroom_create_requests
+    WHERE status = 'approved'
+    ORDER BY id
+  `);
+  for (const request of approvedCreates) {
+    const payload = parseJsonObject(request.valuesJson);
+    const values = parseJsonObject(payload.values);
+    const classroom = request.clientRequestId
+      ? await adapter.get("SELECT id, building, room FROM classrooms WHERE client_request_id = ?", [request.clientRequestId])
+      : await adapter.get("SELECT id, building, room FROM classrooms WHERE building = ? AND room = ?", [payload.building || "", payload.room || ""]);
+    if (!classroom) continue;
+    await recordClassroomHistory({
+      classroomId: classroom.id,
+      eventType: "classroom_created",
+      sourceType: String(request.reason || "").startsWith("Excel上传：") ? "excel" : "web",
+      sourceId: request.id,
+      actorId: request.submitterId,
+      reviewerId: request.reviewerId,
+      changes: createClassroomChanges(classroom, values, fieldLabels),
+      reason: request.reason,
+      reviewNote: request.reviewNote,
+      dedupeKey: `create_request:${request.id}`,
+      occurredAt: request.occurredAt
+    });
+  }
+
+  const directCreates = await adapter.all(`
+    SELECT al.id, al.actor_id AS actorId, al.target_id AS classroomId,
+           al.detail_json AS detailJson, al.created_at AS occurredAt,
+           c.building, c.room
+    FROM audit_logs al
+    JOIN classrooms c ON c.id = al.target_id
+    WHERE al.action = 'create_classroom' AND al.target_type = 'classroom'
+    ORDER BY al.id
+  `);
+  for (const audit of directCreates) {
+    const detail = parseJsonObject(audit.detailJson);
+    await recordClassroomHistory({
+      classroomId: audit.classroomId,
+      eventType: "classroom_created",
+      sourceType: "web",
+      sourceId: audit.id,
+      actorId: audit.actorId,
+      changes: createClassroomChanges(audit, parseJsonObject(detail.values), fieldLabels),
+      dedupeKey: `audit_create:${audit.id}`,
+      occurredAt: audit.occurredAt
+    });
+  }
+
+  const approvedPhotos = await adapter.all(`
+    SELECT pr.id, pr.classroom_id AS classroomId, pr.submitter_id AS submitterId,
+           pr.reviewer_id AS reviewerId, pr.action, pr.original_name AS originalName,
+           pr.review_note AS reviewNote, COALESCE(pr.reviewed_at, pr.created_at) AS occurredAt,
+           c.building, c.room
+    FROM classroom_photo_requests pr
+    JOIN classrooms c ON c.id = pr.classroom_id
+    WHERE pr.status = 'approved'
+    ORDER BY pr.id
+  `);
+  for (const request of approvedPhotos) {
+    await recordClassroomHistory({
+      classroomId: request.classroomId,
+      eventType: request.action === "upload" ? "photo_uploaded" : "photo_deleted",
+      sourceType: "web",
+      sourceId: request.id,
+      actorId: request.submitterId,
+      reviewerId: request.reviewerId,
+      changes: [photoHistoryChange(request.action, request.originalName)],
+      reviewNote: request.reviewNote,
+      dedupeKey: `photo_request:${request.id}`,
+      occurredAt: request.occurredAt
+    });
+  }
+
+  const directPhotos = await adapter.all(`
+    SELECT al.id, al.actor_id AS actorId, al.action, al.target_id AS classroomId,
+           al.detail_json AS detailJson, al.created_at AS occurredAt,
+           c.building, c.room
+    FROM audit_logs al
+    JOIN classrooms c ON c.id = al.target_id
+    WHERE al.target_type = 'classroom'
+      AND al.action IN ('upload_classroom_photo', 'delete_classroom_photo')
+    ORDER BY al.id
+  `);
+  for (const audit of directPhotos) {
+    const detail = parseJsonObject(audit.detailJson);
+    const action = audit.action === "upload_classroom_photo" ? "upload" : "delete";
+    await recordClassroomHistory({
+      classroomId: audit.classroomId,
+      eventType: action === "upload" ? "photo_uploaded" : "photo_deleted",
+      sourceType: "web",
+      sourceId: audit.id,
+      actorId: audit.actorId,
+      changes: [photoHistoryChange(action, detail.file || `照片 #${detail.photoId || ""}`)],
+      dedupeKey: `audit_photo:${audit.id}`,
+      occurredAt: audit.occurredAt
+    });
+  }
+
+  const classrooms = await adapter.all("SELECT id, building, room FROM classrooms ORDER BY id");
+  for (const classroom of classrooms) {
+    const values = await adapter.all("SELECT field_key AS fieldKey, value FROM classroom_values WHERE classroom_id = ? ORDER BY field_key", [classroom.id]);
+    const snapshotChanges = createClassroomChanges(
+      classroom,
+      Object.fromEntries(values.map((item) => [item.fieldKey, item.value])),
+      fieldLabels
+    );
+    await recordClassroomHistory({
+      classroomId: classroom.id,
+      eventType: "history_baseline",
+      sourceType: "system",
+      changes: snapshotChanges,
+      detail: { note: "教室历史功能启用时的当前数据快照" },
+      dedupeKey: `history_baseline:v1:${classroom.id}`
+    });
+  }
+}
+
+function createClassroomChanges(classroom, values, fields) {
+  return [
+    { fieldKey: "building", label: fields.get("building") || "楼栋", oldValue: "", newValue: classroom.building || "" },
+    { fieldKey: "room", label: fields.get("room") || "教室编号", oldValue: "", newValue: classroom.room || "" },
+    ...Object.entries(values || {}).map(([fieldKey, value]) => ({
+      fieldKey,
+      label: fields.get(fieldKey) || fieldKey,
+      oldValue: "",
+      newValue: value
+    }))
+  ];
+}
+
+function photoHistoryChange(action, file) {
+  return {
+    fieldKey: "__photo__",
+    label: action === "upload" ? "上传照片" : "删除照片",
+    oldValue: action === "upload" ? "" : String(file || "照片"),
+    newValue: action === "upload" ? String(file || "照片") : "已删除"
+  };
+}
+
+function parseJsonObject(value) {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value || "{}") : value;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseJsonArray(value) {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value || "[]") : value;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
