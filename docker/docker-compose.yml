@@ -42,10 +42,27 @@ services:
       # 首次启动的管理员密码（至少 12 位）；留空则自动生成
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
 
-      # 数据库文件路径
+      # ── 数据库 ──────────────────────────────────────
+      # 默认：内置 SQLite（零依赖，开箱即用）
       - DB_PATH=/app/data/teachingroom.sqlite
 
-      # 自动备份保留份数
+      # 外置 MySQL / MariaDB：
+      #   1) 需自行 build 镜像（mysql2 驱动已随依赖打包），不能用 GHCR 预构建镜像；
+      #   2) MariaDB 版本需 ≥ 10.5（代码使用了 INSERT ... RETURNING 语法）。
+      # 取消下面注释并注释掉上面的 DB_PATH 即可切换（二选一）：
+      #
+      # 方式 A：单串连接（推荐，?charset=utf8mb4 避免中文乱码）
+      # - DATABASE_URL=mysql://teachingroom:你的密码@192.168.1.50:3306/teachingroom?charset=utf8mb4
+      #
+      # 方式 B：分项配置
+      # - DB_TYPE=mysql
+      # - DB_HOST=192.168.1.50     # 改成你的 MariaDB 地址（群晖 LAN IP / Docker 网关 172.17.0.1 / 同网络服务名）
+      # - DB_PORT=3306
+      # - DB_USER=teachingroom
+      # - DB_PASSWORD=你的密码
+      # - DB_NAME=teachingroom
+
+      # 自动备份保留份数（仅 SQLite 模式生效；外置数据库请使用数据库自带备份）
       - AUTO_BACKUP_KEEP=200
 
       # 备份镜像目录（可选，用于同步到另一块磁盘）

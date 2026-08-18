@@ -40,6 +40,8 @@ fs.mkdirSync(exportsDir, { recursive: true });
 fs.mkdirSync(uploadsDir, { recursive: true });
 fs.mkdirSync(backupsDir, { recursive: true });
 await initDb();
+// 内置备份/恢复仅适用于 SQLite；外置 MySQL/MariaDB/PostgreSQL 请使用数据库自带的备份工具
+const isSqliteBackend = adapter.constructor.name === "SQLiteAdapter";
 const importResult = process.env.SKIP_SOURCE_IMPORT === "1"
   ? { imported: false, count: (await adapter.prepare("SELECT COUNT(*) AS count FROM classrooms").get()).count }
   : await importSourceExcelIfEmpty();
@@ -59,7 +61,7 @@ const databaseUpload = multer({
   limits: { fileSize: 200 * 1024 * 1024 }
 });
 const sessionStore = createSqliteSessionStore();
-if (process.env.NODE_ENV !== "test") {
+if (process.env.NODE_ENV !== "test" && isSqliteBackend) {
   ensureDailyDatabaseBackup();
   scheduleDailyDatabaseBackup();
 }
@@ -970,7 +972,7 @@ app.post("/api/rollback/timeline/:auditId", requireSuperAdmin, async (req, res, 
   }
 });
 
-app.get("/api/backups", requireSuperAdmin, async (req, res) => {
+app.get("/api/backups", requireSuperAdmin, requireSqliteBackend, async (req, res) => {
   res.json({
     backups: listDatabaseBackups(),
     policy: {
@@ -981,7 +983,7 @@ app.get("/api/backups", requireSuperAdmin, async (req, res) => {
   });
 });
 
-app.post("/api/backups", requireSuperAdmin, async (req, res, next) => {
+app.post("/api/backups", requireSuperAdmin, requireSqliteBackend, async (req, res, next) => {
   try {
     const backup = createDatabaseBackup("manual");
     await logAudit(req.session.user.id, "create_database_backup", "database_backup", null, backup);
@@ -991,7 +993,7 @@ app.post("/api/backups", requireSuperAdmin, async (req, res, next) => {
   }
 });
 
-app.get("/api/backups/:file/download", requireSuperAdmin, async (req, res, next) => {
+app.get("/api/backups/:file/download", requireSuperAdmin, requireSqliteBackend, async (req, res, next) => {
   try {
     const backup = getDatabaseBackup(req.params.file);
     res.download(backup.path, backup.file);
@@ -1000,7 +1002,7 @@ app.get("/api/backups/:file/download", requireSuperAdmin, async (req, res, next)
   }
 });
 
-app.post("/api/backups/:file/restore", requireSuperAdmin, async (req, res, next) => {
+app.post("/api/backups/:file/restore", requireSuperAdmin, requireSqliteBackend, async (req, res, next) => {
   try {
     const backup = getDatabaseBackup(req.params.file);
     await queueDatabaseRestore(backup.path, req.session.user.id, {
@@ -1014,7 +1016,7 @@ app.post("/api/backups/:file/restore", requireSuperAdmin, async (req, res, next)
   }
 });
 
-app.post("/api/backups/upload-restore", requireSuperAdmin, databaseUpload.single("database"), async (req, res, next) => {
+app.post("/api/backups/upload-restore", requireSuperAdmin, requireSqliteBackend, databaseUpload.single("database"), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: "请上传 SQLite 数据库文件" });
     validateDatabaseFile(req.file.path);
@@ -1339,6 +1341,14 @@ function requireBaseDataToken(req, res, next) {
   const token = req.get("x-api-token") || bearerToken;
   if (!token || token !== baseDataToken) {
     return res.status(401).json({ error: "基础数据接口令牌不正确" });
+  }
+  next();
+}
+
+// 内置备份/恢复仅适用于 SQLite；外置数据库（MySQL/MariaDB/PostgreSQL）请使用数据库自带备份
+function requireSqliteBackend(req, res, next) {
+  if (!isSqliteBackend) {
+    return res.status(400).json({ error: "内置备份/恢复仅适用于 SQLite 数据库；外置数据库请使用数据库自带的备份工具" });
   }
   next();
 }

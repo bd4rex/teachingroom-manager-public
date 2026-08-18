@@ -44,6 +44,11 @@ export class SQLiteAdapter {
     return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
   }
 
+  // SQLite 专用：执行 PRAGMA（如 wal_checkpoint），外置数据库适配器不提供此方法
+  async pragma(sql) {
+    return this.db.pragma(sql);
+  }
+
   // Returns an object with .get(), .all(), .run() — async, matching better-sqlite3 signature
   prepare(sql) {
     const stmt = this.db.prepare(sql);

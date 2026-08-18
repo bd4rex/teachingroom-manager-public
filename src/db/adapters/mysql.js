@@ -33,7 +33,8 @@ export class MySQLAdapter {
         database: process.env.DB_NAME || "teachingroom",
         waitForConnections: true,
         connectionLimit: 10,
-        timezone: "+00:00"
+        timezone: "+00:00",
+        charset: "utf8mb4"
       });
     }
     const conn = await this.pool.getConnection();

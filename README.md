@@ -236,18 +236,22 @@ teachingroom-manager/
 
 默认使用 **SQLite**（零依赖，开箱即用）。也支持 MySQL/MariaDB 和 PostgreSQL。
 
+> **MariaDB 要求 ≥ 10.5**（代码使用了 `INSERT ... RETURNING`，10.5 起才支持；MySQL 8.0 不支持）。使用 MariaDB 时建议连接串末尾加 `?charset=utf8mb4` 避免中文乱码。
+
 ### 连接方式
 
 ```bash
 # SQLite（默认）
 npm start
 
-# MySQL / MariaDB（需 npm install mysql2）
-DATABASE_URL="mysql://user:pass@host:3306/dbname" npm start
+# MySQL / MariaDB（mysql2 驱动已随依赖打包）
+DATABASE_URL="mysql://user:pass@host:3306/dbname?charset=utf8mb4" npm start
 
 # PostgreSQL（需 npm install pg）
 DATABASE_URL="postgres://user:pass@host:5432/dbname" npm start
 ```
+
+> 外置数据库（MySQL/MariaDB/PostgreSQL）模式下，内置的自动/手动备份与恢复功能会自动禁用，请改用数据库自带的备份工具。
 
 ### 数据库相关环境变量
 
