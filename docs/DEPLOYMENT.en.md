@@ -2,7 +2,7 @@
 
 [中文](./DEPLOYMENT.md)
 
-This is the complete deployment and operations manual. The root [DEPLOYMENT.en.md](../DEPLOYMENT.en.md) is the concise guide for quick handoff.
+This is the complete deployment and operations manual. The [concise deployment guide](./DEPLOYMENT_QUICK.en.md) is an alternative for quick handoff.
 
 ## 1. Deployment Goal
 
@@ -192,11 +192,66 @@ Stop:
 docker compose down
 ```
 
+### 8.1 Using an External MySQL / MariaDB (NAS / existing database)
+
+SQLite is the default. If you already have MySQL/MariaDB (for example a MariaDB container on a Synology NAS), you can switch to it.
+
+Prerequisites:
+
+- MariaDB **≥ 10.5** (the code uses `INSERT ... RETURNING`, available since 10.5; MySQL 8.0 does not support it).
+- Build the image yourself: the `mysql2` driver is bundled with dependencies, but the GHCR prebuilt image does not include it.
+
+Steps:
+
+1. Create a database and user with `utf8mb4` to avoid garbled Chinese text:
+
+   ```sql
+   CREATE DATABASE teachingroom CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER 'teachingroom'@'%' IDENTIFIED BY '<DB_PASSWORD>';
+   GRANT ALL PRIVILEGES ON teachingroom.* TO 'teachingroom'@'%';
+   FLUSH PRIVILEGES;
+   ```
+
+2. In `docker/docker-compose.yml`, comment out `DB_PATH` and use either:
+
+   ```yaml
+   # Option A: connection string (recommended)
+   - DATABASE_URL=mysql://teachingroom:<DB_PASSWORD>@<DB_HOST>:3306/teachingroom?charset=utf8mb4
+   ```
+
+   ```yaml
+   # Option B: individual variables
+   - DB_TYPE=mysql
+   - DB_HOST=<DB_HOST>
+   - DB_PORT=3306
+   - DB_USER=teachingroom
+   - DB_PASSWORD=<DB_PASSWORD>
+   - DB_NAME=teachingroom
+   ```
+
+   `<DB_HOST>` is the MariaDB address: the NAS LAN IP, the Docker gateway `172.17.0.1`, or a service name on the same Compose network.
+
+3. Build and start locally:
+
+   ```bash
+   docker compose -f docker/docker-compose.yml up -d --build
+   ```
+
+On first startup the app creates tables in MariaDB and imports the demo data. Note: in external-database mode, built-in automatic/manual backup and restore are automatically disabled — use the database's own backup tooling (such as Synology Hyper Backup or a `mysqldump` cron job).
+
 ## 9. Environment Variables
 
 ```text
 PORT=3000
 DB_PATH=<APP_DIR>/data/teachingroom.sqlite
+# External MySQL / MariaDB (setting DATABASE_URL or DB_* disables built-in backups):
+DATABASE_URL=mysql://user:password@host:3306/dbname?charset=utf8mb4
+DB_TYPE=mysql
+DB_HOST=host
+DB_PORT=3306
+DB_USER=user
+DB_PASSWORD=password
+DB_NAME=teachingroom
 SESSION_SECRET=<CHANGE_ME_LONG_RANDOM_SECRET>
 INITIAL_ADMIN_PASSWORD=<OPTIONAL_FIRST_RUN_PASSWORD_AT_LEAST_12_CHARACTERS>
 BASE_DATA_API_TOKEN=<OPTIONAL_FIXED_TOKEN>
@@ -207,16 +262,20 @@ BACKUP_MIRROR_DIR=<OPTIONAL_SECOND_BACKUP_DIRECTORY>
 
 Notes:
 
-- Web service port, default `3000`.
-- SQLite database path.
-- Secret used to sign login sessions.
-- Optional first administrator password, at least 12 characters; otherwise generated randomly.
-- Optional fixed token for the read-only open API.
-- Comma-separated CORS allowlist; cross-origin access is disabled by default.
-- Maximum automatic backup count, default 200.
-- Optional mirror directory on a second disk or mounted network location.
+- `PORT`: Web service port, default `3000`.
+- `DB_PATH`: SQLite database path (SQLite mode only).
+- `DATABASE_URL`: Unified connection string; takes precedence over `DB_*`. For MariaDB, append `?charset=utf8mb4`.
+- `DB_TYPE` / `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME`: Individual MySQL/MariaDB settings; `DB_TYPE` is `mysql` (or `mariadb`).
+- `SESSION_SECRET`: Secret used to sign login sessions.
+- `INITIAL_ADMIN_PASSWORD`: Optional first administrator password, at least 12 characters; otherwise generated randomly.
+- `BASE_DATA_API_TOKEN`: Optional fixed token for the read-only open API.
+- `BASE_DATA_CORS_ORIGIN`: Comma-separated CORS allowlist; cross-origin access is disabled by default.
+- `AUTO_BACKUP_KEEP`: Maximum automatic backup count, default 200.
+- `BACKUP_MIRROR_DIR`: Optional mirror directory on a second disk or mounted network location.
 
 ## 10. Data Backup
+
+> This section applies to SQLite mode only. When using an external MySQL/MariaDB, built-in backup and restore are automatically disabled — use the database's own backup tooling instead.
 
 The app automatically maintains database backups:
 

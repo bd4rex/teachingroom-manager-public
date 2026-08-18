@@ -1,8 +1,8 @@
 # Deployment Guide
 
-[中文](./DEPLOYMENT.md)
+[中文](./DEPLOYMENT_QUICK.md)
 
-This concise guide is intended for quick handoff. See the [complete deployment and operations manual](./docs/DEPLOYMENT.en.md) for detailed deployment, operations, Excel, user, audit, and rollback guidance.
+This concise guide is intended for quick handoff. See the [complete deployment and operations manual](./DEPLOYMENT.en.md) for detailed deployment, operations, Excel, user, audit, and rollback guidance.
 
 This guide explains how to deploy TeachingRoom Manager on an internal Linux server.
 
@@ -135,6 +135,35 @@ exports/
 ```
 
 For production, set a strong `SESSION_SECRET` before starting.
+
+### Using an External MySQL / MariaDB (e.g. an existing database on a Synology NAS)
+
+SQLite is the default. If you already run MariaDB (for example a `mariadb:10` container), switch to it:
+
+1. Create a database and user (`utf8mb4` avoids garbled Chinese text):
+
+   ```sql
+   CREATE DATABASE teachingroom CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER 'teachingroom'@'%' IDENTIFIED BY '<DB_PASSWORD>';
+   GRANT ALL PRIVILEGES ON teachingroom.* TO 'teachingroom'@'%';
+   FLUSH PRIVILEGES;
+   ```
+
+2. In `docker/docker-compose.yml`, comment out `DB_PATH` and use:
+
+   ```yaml
+   - DATABASE_URL=mysql://teachingroom:<DB_PASSWORD>@<DB_HOST>:3306/teachingroom?charset=utf8mb4
+   ```
+
+   `<DB_HOST>` is the MariaDB address: the NAS LAN IP, the Docker gateway `172.17.0.1`, or a service name on the same Compose network.
+
+3. Build and start locally:
+
+   ```bash
+   docker compose -f docker/docker-compose.yml up -d --build
+   ```
+
+Requirements: MariaDB ≥ 10.5; build the image yourself (the `mysql2` driver is bundled with dependencies, but the GHCR prebuilt image does not include it). Built-in backup/restore is disabled in external-database mode — use the database's own backup tooling.
 
 ## Data Files
 

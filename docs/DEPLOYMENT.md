@@ -2,7 +2,7 @@
 
 [English](./DEPLOYMENT.en.md)
 
-本文是完整的部署与运维手册。根目录 [DEPLOYMENT.md](../DEPLOYMENT.md) 是适合快速交付的精简部署指南。
+本文是完整的部署与运维手册。[精简部署指南](./DEPLOYMENT_QUICK.md) 是适合快速交付的另一种选择。
 
 ## 1. 部署目标
 
@@ -192,11 +192,66 @@ docker compose logs -f
 docker compose down
 ```
 
+### 8.1 使用外置 MySQL / MariaDB（NAS / 已有数据库）
+
+默认使用内置 SQLite。如果已有 MySQL/MariaDB（例如群晖 NAS 上的 MariaDB 容器），可改为外置数据库。
+
+前提：
+
+- MariaDB 版本需 **≥ 10.5**（代码使用了 `INSERT ... RETURNING`，10.5 起才支持；MySQL 8.0 不支持该语法）。
+- 需**自行构建镜像**：`mysql2` 驱动已随依赖打包，但 GHCR 预构建镜像不包含它。
+
+步骤：
+
+1. 在数据库里建库建用户，字符集用 `utf8mb4` 避免中文乱码：
+
+   ```sql
+   CREATE DATABASE teachingroom CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER 'teachingroom'@'%' IDENTIFIED BY '<DB_PASSWORD>';
+   GRANT ALL PRIVILEGES ON teachingroom.* TO 'teachingroom'@'%';
+   FLUSH PRIVILEGES;
+   ```
+
+2. 在 `docker/docker-compose.yml` 的 `environment` 里注释掉 `DB_PATH`，改用（二选一）：
+
+   ```yaml
+   # 方式 A：单串连接（推荐）
+   - DATABASE_URL=mysql://teachingroom:<DB_PASSWORD>@<DB_HOST>:3306/teachingroom?charset=utf8mb4
+   ```
+
+   ```yaml
+   # 方式 B：分项配置
+   - DB_TYPE=mysql
+   - DB_HOST=<DB_HOST>
+   - DB_PORT=3306
+   - DB_USER=teachingroom
+   - DB_PASSWORD=<DB_PASSWORD>
+   - DB_NAME=teachingroom
+   ```
+
+   `<DB_HOST>` 是 MariaDB 地址：群晖 LAN IP、Docker 网关 `172.17.0.1`，或同一 Compose 网络里的服务名。
+
+3. 本地构建并启动：
+
+   ```bash
+   docker compose -f docker/docker-compose.yml up -d --build
+   ```
+
+首次启动会自动在 MariaDB 里建表并导入演示数据。注意：**外置数据库模式下，内置自动/手动备份与恢复功能会自动禁用**，请改用数据库自带的备份工具（如群晖 Hyper Backup，或 `mysqldump` 定时任务）。
+
 ## 9. 环境变量
 
 ```text
 PORT=3000
 DB_PATH=<APP_DIR>/data/teachingroom.sqlite
+# 外置 MySQL / MariaDB（设置 DATABASE_URL 或 DB_* 后，内置备份会自动禁用）：
+DATABASE_URL=mysql://user:password@host:3306/dbname?charset=utf8mb4
+DB_TYPE=mysql
+DB_HOST=host
+DB_PORT=3306
+DB_USER=user
+DB_PASSWORD=password
+DB_NAME=teachingroom
 SESSION_SECRET=<CHANGE_ME_LONG_RANDOM_SECRET>
 INITIAL_ADMIN_PASSWORD=<OPTIONAL_FIRST_RUN_PASSWORD_AT_LEAST_12_CHARACTERS>
 BASE_DATA_API_TOKEN=<OPTIONAL_FIXED_TOKEN>
@@ -208,7 +263,9 @@ BACKUP_MIRROR_DIR=<OPTIONAL_SECOND_BACKUP_DIRECTORY>
 说明：
 
 - `PORT`：服务端口，默认 `3000`。
-- `DB_PATH`：SQLite 数据库路径。
+- `DB_PATH`：SQLite 数据库路径（仅 SQLite 模式有效）。
+- `DATABASE_URL`：统一数据库连接串；设置后优先于 `DB_*` 变量。使用 MariaDB 时建议末尾加 `?charset=utf8mb4`。
+- `DB_TYPE` / `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME`：外置 MySQL/MariaDB 的分项配置；`DB_TYPE` 取 `mysql`（或 `mariadb`）。
 - `SESSION_SECRET`：登录 session 加密密钥。
 - `INITIAL_ADMIN_PASSWORD`：可选首次管理员密码，至少 12 个字符；不设置则随机生成。
 - `BASE_DATA_API_TOKEN`：可选固定开放 API 令牌。
@@ -217,6 +274,8 @@ BACKUP_MIRROR_DIR=<OPTIONAL_SECOND_BACKUP_DIRECTORY>
 - `BACKUP_MIRROR_DIR`：可选第二备份目录，可指向挂载磁盘或网络目录。
 
 ## 10. 数据备份
+
+> 本节仅适用于 SQLite 模式。切换到外置 MySQL/MariaDB 后，内置备份与恢复功能会自动禁用，请改用数据库自带的备份工具。
 
 系统会自动维护数据库备份：
 

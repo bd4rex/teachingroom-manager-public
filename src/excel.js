@@ -1,6 +1,6 @@
 import path from "node:path";
 import ExcelJS from "exceljs";
-import { db, classroomCount, logAudit, normalizeClassroomValue, nowSql, setClassroomValue } from "./database.js";
+import { adapter, classroomCount, logAudit, normalizeClassroomValue, setClassroomValue } from "./database.js";
 
 const sourceExcel = path.join(process.cwd(), "初始化数据表格（虚拟）.xlsx");
 
@@ -21,34 +21,34 @@ const fallbackSourceFieldMap = {
 };
 
 export async function importSourceExcelIfEmpty() {
-  if (classroomCount() > 0) return { imported: false, count: classroomCount() };
-  return importSourceExcel(sourceExcel);
+  if (await classroomCount() > 0) return { imported: false, count: await classroomCount() };
+  return await importSourceExcel(sourceExcel);
 }
 
 export async function importSourceExcel(filePath = sourceExcel) {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(filePath);
 
-  const insertClassroom = db.prepare(`
-    INSERT INTO classrooms (building, room)
-    VALUES (?, ?)
-    ON CONFLICT(building, room) DO UPDATE SET updated_at = ${nowSql}
-    RETURNING id
-  `);
+  // 先提取数据（不需要事务）
+  const rows = extractClassroomRows(workbook, { includeBlankBackDoorForSource: true });
 
-  const importTx = db.transaction((rows) => {
+  // 再执行事务写入
+  await adapter.transaction(async () => {
     for (const row of rows) {
-      const classroom = insertClassroom.get(row.building, row.room);
+      const classroom = await adapter.prepare(`
+        INSERT INTO classrooms (building, room)
+        VALUES (?, ?)
+        ON CONFLICT(building, room) DO UPDATE SET updated_at = ${adapter.nowSql}
+        RETURNING id
+      `).get(row.building, row.room);
+
       for (const [fieldKey, value] of Object.entries(row.values)) {
-        setClassroomValue(classroom.id, fieldKey, value);
+        await setClassroomValue(classroom.id, fieldKey, value);
       }
     }
   });
 
-  const rows = extractClassroomRows(workbook, { includeBlankBackDoorForSource: true });
-
-  importTx(rows);
-  logAudit(null, "import_excel", "workbook", null, { file: path.basename(filePath), count: rows.length });
+  await logAudit(null, "import_excel", "workbook", null, { file: path.basename(filePath), count: rows.length });
   return { imported: true, count: rows.length };
 }
 

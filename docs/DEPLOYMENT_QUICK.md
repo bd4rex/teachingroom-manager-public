@@ -1,8 +1,8 @@
 # 部署指南
 
-[English](./DEPLOYMENT.en.md)
+[English](./DEPLOYMENT_QUICK.en.md)
 
-这是适合快速交付的精简部署指南。更完整的部署、运维、Excel、用户、审计和回滚说明见[完整部署与运维手册](./docs/DEPLOYMENT.md)。
+这是适合快速交付的精简部署指南。更完整的部署、运维、Excel、用户、审计和回滚说明见[完整部署与运维手册](./DEPLOYMENT.md)。
 
 本文说明如何在校内或内网 Linux 服务器上部署教室设备管理系统。
 
@@ -122,9 +122,9 @@ systemctl is-active teachingroom.service
 
 ```bash
 export SESSION_SECRET="$(openssl rand -hex 48)"
-docker compose up -d --build
-docker compose ps
-docker compose logs -f
+docker compose -f docker/docker-compose.yml up -d --build
+docker compose -f docker/docker-compose.yml ps
+docker compose -f docker/docker-compose.yml logs -f
 ```
 
 Compose 文件会把运行数据保存在本地目录：
@@ -135,6 +135,35 @@ exports/
 ```
 
 正式部署前请设置强随机 `SESSION_SECRET`。
+
+### 使用外置 MySQL / MariaDB（群晖 NAS 等已有数据库）
+
+默认用内置 SQLite。已有 MariaDB（如 `mariadb:10` 容器）时，可改为外置数据库：
+
+1. 建库建用户（字符集用 `utf8mb4`）：
+
+   ```sql
+   CREATE DATABASE teachingroom CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER 'teachingroom'@'%' IDENTIFIED BY '<DB_PASSWORD>';
+   GRANT ALL PRIVILEGES ON teachingroom.* TO 'teachingroom'@'%';
+   FLUSH PRIVILEGES;
+   ```
+
+2. 在 `docker/docker-compose.yml` 里注释掉 `DB_PATH`，改用：
+
+   ```yaml
+   - DATABASE_URL=mysql://teachingroom:<DB_PASSWORD>@<DB_HOST>:3306/teachingroom?charset=utf8mb4
+   ```
+
+   `<DB_HOST>` 填 MariaDB 地址：群晖 LAN IP、Docker 网关 `172.17.0.1`，或同一 Compose 网络的服务名。
+
+3. 本地构建并启动：
+
+   ```bash
+   docker compose -f docker/docker-compose.yml up -d --build
+   ```
+
+要求：MariaDB ≥ 10.5；需自行 build 镜像（`mysql2` 驱动已随依赖打包，GHCR 预构建镜像不含）。外置数据库模式下内置备份/恢复会自动禁用，请改用数据库自带备份。
 
 ## 数据文件
 
